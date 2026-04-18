@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>High-Speed File Hash & Integrity Tool</title>
+    <!-- Bootstrap CSS for UI -->
+    <link href="bootstrap.min.css" rel="stylesheet">
+    <!-- Fast Hashing Library (WASM) -->
+    <script src="hash-wasm.js"></script>
+    <style>
+        body { background-color: #f8f9fa; padding: 20px; }
+        .card { border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .hash-output { font-family: monospace; word-break: break-all; background: #eee; padding: 10px; border-radius: 5px; }
+        .progress { height: 10px; }
+        
+        /* Print functionality styles */
+        @media print {
+            .no-print { display: none !important; }
+            .card { border: none; box-shadow: none; }
+            body { background: white; }
+            .hash-output { background: transparent; border: 1px solid #ccc; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header class="text-center mb-5 no-print">
+        <h1>File Hash & Integrity Checker</h1>
+        <p class="text-muted">Generate SHA-256 hashes and verify file versions instantly.</p>
+    </header>
+
+    <ul class="nav nav-pills justify-content-center mb-4 no-print" id="appTabs">
+        <li class="nav-item"><button class="nav-link active" onclick="showTab('hashGen')">1. Generate Hash</button></li>
+        <li class="nav-item"><button class="nav-link" onclick="showTab('integrityCheck')">2. Integrity Check</button></li>
+    </ul>
+
+    <!-- Tab 1: Hash Generation -->
+    <div id="hashGen" class="tab-content">
+        <div class="card p-4">
+            <h3>Generate File Hashes</h3>
+            <p class="text-muted small">Upload one or multiple files (up to 1GB each).</p>
+            <input type="file" id="fileInput" class="form-control mb-3 no-print" multiple>
+            
+            <div id="hashResults"></div>
+            
+            <div class="mt-3 no-print">
+                <button class="btn btn-primary" onclick="generateHashes()">Generate Hashes</button>
+                <button class="btn btn-secondary" onclick="window.print()">Print Report</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tab 2: Integrity Check -->
+    <div id="integrityCheck" class="tab-content" style="display:none;">
+        <div class="card p-4">
+            <h3>Compare Two Files</h3>
+            <div class="row">
+                <div class="col-md-6 mb-3">
+                    <label>Original Version:</label>
+                    <input type="file" id="file1" class="form-control">
+                </div>
+                <div class="col-md-6 mb-3">
+                    <label>New Version:</label>
+                    <input type="file" id="file2" class="form-control">
+                </div>
+            </div>
+            <div id="compareResult" class="mt-3"></div>
+            <button class="btn btn-success mt-3" onclick="compareFiles()">Run Integrity Check</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    // Tab Switching Logic
+    function showTab(tabId) {
+        document.querySelectorAll('.tab-content').forEach(t => t.style.display = 'none');
+        document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
+        document.getElementById(tabId).style.display = 'block';
+        event.target.classList.add('active');
+    }
+
+    // Core Hashing Function (Processes files in 64MB chunks)
+    async function calculateSHA256(file, progressCallback) {
+        const hasher = await hashwasm.createSHA256();
+        hasher.init();
+
+        const chunkSize = 64 * 1024 * 1024; // 64MB
+        let offset = 0;
+
+        while (offset < file.size) {
+            const chunk = file.slice(offset, offset + chunkSize);
+            const buffer = await chunk.arrayBuffer();
+            hasher.update(new Uint8Array(buffer));
+            offset += chunkSize;
+            
+            if (progressCallback) {
+                const percent = Math.round((offset / file.size) * 100);
+                progressCallback(percent > 100 ? 100 : percent);
+            }
+        }
+
+        return hasher.digest();
+    }
+
+    // Feature 1: Multi-file Generation
+    async function generateHashes() {
+        const files = document.getElementById('fileInput').files;
+        const resultArea = document.getElementById('hashResults');
+        resultArea.innerHTML = '';
+
+        if (files.length === 0) return alert("Please select at least one file.");
+
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            const resultDiv = document.createElement('div');
+            resultDiv.className = 'mb-4 border-bottom pb-2';
+            resultDiv.innerHTML = `
+                <strong>File:</strong> ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)<br>
+                <div class="progress mb-2 no-print"><div id="prog-${i}" class="progress-bar" style="width: 0%"></div></div>
+                <strong>SHA-256 Hash:</strong> <div id="hash-${i}" class="hash-output text-muted italic">Processing...</div>
+            `;
+            resultArea.appendChild(resultDiv);
+
+            const hash = await calculateSHA256(file, (p) => {
+                document.getElementById(`prog-${i}`).style.width = p + '%';
+            });
+            document.getElementById(`hash-${i}`).innerText = hash;
+            document.getElementById(`hash-${i}`).classList.remove('text-muted');
+        }
+    }
+
+    // Feature 2: Integrity Check
+    async function compareFiles() {
+        const f1 = document.getElementById('file1').files[0];
+        const f2 = document.getElementById('file2').files[0];
+        const res = document.getElementById('compareResult');
+
+        if (!f1 || !f2) return alert("Please select both files to compare.");
+
+        res.innerHTML = `<div class="alert alert-info">Comparing... Please wait.</div>`;
+
+        const hash1 = await calculateSHA256(f1);
+        const hash2 = await calculateSHA256(f2);
+
+        if (hash1 === hash2) {
+            res.innerHTML = `
+                <div class="alert alert-success">
+                    <strong>Match Found!</strong> Both versions are identical.<br>
+                    <small>Hash: ${hash1}</small>
+                </div>`;
+        } else {
+            res.innerHTML = `
+                <div class="alert alert-danger">
+                    <strong>Mismatch!</strong> The files are different.<br>
+                    <small>File 1: ${hash1}</small><br>
+                    <small>File 2: ${hash2}</small>
+                </div>`;
+        }
+    }
+</script>
+<script src="bootstrap.bundle.min.js"></script>
+
+</body>
+</html>
